@@ -6,7 +6,7 @@ from initsql import Base
 class Schedule(Base):
     __tablename__="schedules"
     id=Column(Integer,primary_key=True,index=True,autoincrement=True)
-    mode=Column(Enum("TRAIN","FLIGHT",name="Transport_mode"),nullable=False)
+    mode=Column(Enum("FLIGHT",name="Transport_mode"),nullable=False)
     identifier=Column(String(50),nullable=False)
     origin=Column(String(10),nullable=False,index=True)
     destination=Column(String(10),nullable=False,index=True)
@@ -21,7 +21,7 @@ class Booking(Base):
     __tablename__="bookings"
     id=Column(Integer,primary_key=True,index=True,autoincrement=True)
     pnr=Column(String(20),nullable=False,unique=True)
-    mode=Column(Enum("TRAIN","FLIGHT",name="Transport_mode"),nullable=False)
+    mode=Column(Enum("FLIGHT",name="Transport_mode"),nullable=False)
     schedule_id = Column(Integer, ForeignKey("schedules.id"), nullable=False)
     passenger_name=Column(String(30),nullable=False)
     passenger_age=Column(Integer,nullable=False)

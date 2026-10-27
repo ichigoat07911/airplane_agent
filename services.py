@@ -21,13 +21,13 @@ AIRLINE_NAMES = {
     "UK": "Vistara",
 }
 
-def search_routes(origin:str,destination:str,mode:str=None):
+def search_routes(origin:str,destination:str):
     db=Session_local()
     try:
         origin_code=origin.strip().upper()
         dest_code=destination.strip().upper()
         now=datetime.datetime.now()
-
+        mode="FLIGHT"
         current_month = now.strftime("%Y-%m")
         next_month_date = (now.replace(day=1) + timedelta(days=32))
         next_month = next_month_date.strftime("%Y-%m")
@@ -42,7 +42,8 @@ def search_routes(origin:str,destination:str,mode:str=None):
                     "departure_at": target_month,
                     "currency": "INR",
                     "sorting": "price",
-                    "limit": 5
+                    "limit": 5,
+                    "direct":"true"
                 }
                 res = requests.get(url, headers=headers, params=params, timeout=5)
                 data = res.json()
@@ -94,9 +95,8 @@ def search_routes(origin:str,destination:str,mode:str=None):
             Schedule.destination==destination.upper(),
             Schedule.available_seats>0
         )
-        if mode:
-            query=query.filter(
-                Schedule.mode==mode.upper()
+        query=query.filter(
+            Schedule.mode==mode.upper()
             )
         results=query.all()
         if not results:
@@ -107,7 +107,7 @@ def search_routes(origin:str,destination:str,mode:str=None):
             }
         return [
             {
-                "success":True,
+               "success":True,
                "id":s.id,
                "mode":s.mode,
                "identifier":s.identifier,
@@ -139,15 +139,7 @@ def book_tickets(schedule_id:int,passenger_name:str,passenger_age:int,seats_requ
         if schedule.available_seats-seats_required<0:
             return {"success":False,"status":"FAILED","message":"no seats are available","available_seats":schedule.available_seats,"seats_required":seats_required}
         schedule.available_seats-=seats_required
-
-        if schedule.mode=="FLIGHT":
-            pnr=f"{uuid.uuid4().hex[:6].upper()}"
-        elif schedule.mode=="TRAIN":
-            zone_digit=str(random.choice([2,3,4,5,6,7,8,9]))
-            next_digits="".join(str(random.randint(0,9)) for _ in range(9))
-            pnr=f"{zone_digit}{next_digits}"
-
-
+        pnr=f"{uuid.uuid4().hex[:6].upper()}"
         new_booking=Booking(
             pnr=pnr,
             mode=schedule.mode,
@@ -201,6 +193,64 @@ def pnr_status(pnr:str):
         }
     finally:
         db.close()
+
+ICAO_PREFIX_MAP = {
+    "6E": "IGO",
+    "AI": "AIC",
+    "IX": "AXB",
+    "QP": "AKJ",
+    "SG": "SEJ",
+    "UK": "VTI",
+}
+
+def flight_to_callsign(flightnum:str):
+    flightnum=flightnum.strip().upper().replace("-","").replace(" ","")
+    first=flightnum[0:2]
+    last=flightnum[2:]
+    new=ICAO_PREFIX_MAP.get(first,first)
+    return f"{new}{last}"
+
+def live_radar(pnr:str):
+    db=Session_local()
+    try:
+        query=db.query(Booking).filter(Booking.pnr==pnr)
+        if query:
+            query=db.query(Schedule).filter(query.schedule_id==Schedule.id)
+        else:
+            return {
+                "success":False,
+                "status":"FAILED",
+                "message":"no booking of pnr no. :{pnr} has been found"}
+        if query:
+            flightidentifier=query.identifier.split()[0]
+            url = "https://opensky-network.org/api/states/all"
+            params = {
+                "lamin": 8.0,
+                "lomin": 68.0,
+                "lamax": 35.0,
+                "lomax": 97.0
+            }
+            try:
+                req=requests.get(url,params=params,timeout=6)
+                if req.status_code==200:
+                    states=req.json().get("states",[])
+                    for plane in states:
+                        callsign=(plane[1] or "").strip()
+                        if callsign_check():
+                                return 
+                                country = plane[2] or "Unknown"
+                                lon = round(plane[5], 4) if plane[5] is not None else "N/A"
+                                lat = round(plane[6], 4) if plane[6] is not None else "N/A"
+
+
+
+
+
+
+def callsign_check():
+    pass
+def location():
+    pass
 
 def cancel_tickets(pnr:str):
     db=Session_local()

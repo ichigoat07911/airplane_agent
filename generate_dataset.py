@@ -6,13 +6,12 @@ tools_schema=[
         "type":"function",
         "function":{
            "name":"search_route",
-            "description":"Search available flights or trains between origin and destination codes. Returns schedule IDs, times, fares, and available seats.",
+            "description":"Search available flights between origin and destination codes. Returns schedule IDs, times, fares, and available seats.",
             "parameters":{
                 "type":"object",
                 "properties":{
-                    "origin":{"type":"string" , "description":"few-letter uppercase origin code (e.g., 'DEL' for Delhi airport, 'NDLS' for New Delhi railway station, 'BLR')."},
-                    "destination":{"type":"string","description":"few-letter uppercase destination code (e.g., 'BOM' for Mumbai airport, 'MMCT' for Mumbai Central station, 'TVC')."},
-                    "mode":{"type":"string","enum":["TRAIN","FLIGHT"]}
+                    "origin":{"type":"string" , "description":"3-letter uppercase airport code (e.g., 'DEL', 'BLR', 'BOM')."},
+                    "destination":{"type":"string","description":"3-letter uppercase airport code (e.g., 'DEL', 'HYD', 'BOM')."}
                 },
                 "required":["origin","destination"]
             }
@@ -46,7 +45,7 @@ tools_schema=[
             "parameters":{
                 "type":"object",
                 "properties":{
-                    "pnr":{"type":"string","description":"The unique booking reference string (e.g., 'T4F8A1' or 10-digit numeric '4291847192')."}
+                    "pnr":{"type":"string","description":"The unique booking reference string (e.g., 'T4F8A1')."}
                 },
                 "required":["pnr"]
             }
@@ -60,7 +59,7 @@ tools_schema=[
             "parameters":{
                 "type":"object",
                 "properties":{
-                    "pnr":{"type":"string","description":"The unique booking reference string to cancel (e.g., 'T4F8A1' or 10-digit numeric '4291847192')."}
+                    "pnr":{"type":"string","description":"The unique booking reference string to cancel (e.g., 'T4F8A1')."}
                 },
                 "required":["pnr"]
 
@@ -70,8 +69,7 @@ tools_schema=[
 ]
 
 system_prompt=(
-    "You are a helpful transport reservation assistant. You help users search routes, "
-    "book travel tickets, inspect PNR statuses, and cancel existing bookings.\n"
+    "You are a helpful flight reservation assistant. You help users search domestic flights, book flight tickets, inspect PNR statuses, and cancel existing bookings."
     "# Tools\n"
     "You have access to the following tools:\n"
     f"{json.dumps(tools_schema, indent=2)}\n\n"
@@ -85,14 +83,14 @@ system_prompt=(
 
 
 STATIONS = [
-    ("Delhi", "DEL", "NDLS"),
-    ("Mumbai", "BOM", "MMCT"),
-    ("Bengaluru", "BLR", "SBC"),
-    ("Chennai", "MAA", "MAS"),
-    ("Hyderabad", "HYD", "SC"),
-    ("Kolkata", "CCU", "HWH"),
-    ("Thiruvananthapuram", "TRV", "TVC"),
-    ("Ahmedabad", "AMD", "ADI"),
+    ("Delhi", "DEL"),
+    ("Mumbai", "BOM"),
+    ("Bengaluru", "BLR"),
+    ("Chennai", "MAA"),
+    ("Hyderabad", "HYD"),
+    ("Kolkata", "CCU"),
+    ("Thiruvananthapuram", "TRV"),
+    ("Ahmedabad", "AMD"),
 ]
 
 PASSENGERS = [
@@ -104,68 +102,31 @@ PASSENGERS = [
 def make_flight_pnr():
     suffix = "".join(random.choices("ABCDEFGHJKLMNPQRSTUVWXYZ23456789", k=6))
     return suffix
-def make_train_pnr():
-    zone_digit = str(random.choice([2, 3, 4, 5, 6, 7, 8, 9]))
-    remaining = "".join(random.choices("0123456789", k=9))
-    return f"{zone_digit}{remaining}"
-def make_any_pnr():
-    return random.choice([make_flight_pnr, make_train_pnr])()
 
 #creating a booking sample
 def make_search_sample():
-    origin_city, origin_air, origin_rail = random.choice(STATIONS)
+    origin_city, origin_air = random.choice(STATIONS)
     dest_opt = [s for s in STATIONS if s[0] != origin_city]
-    dest_city, dest_air, dest_rail = random.choice(dest_opt)
+    dest_city, dest_air  = random.choice(dest_opt)    
+    mode = "FLIGHT"
+    o_code, d_code = origin_air, dest_air
+    query = random.choice([
+        f"Show me flights from {origin_city} to {dest_city}?",
+        f"Search flights between {origin_city} and {dest_city}.",
+        f"Check flight options from {origin_city} to {dest_city}."
+    ])
+    call_args = {"origin": o_code, "destination": d_code}
 
-    # Allow explicit mode or generalized queries
-    requested_mode = random.choice(["FLIGHT", "TRAIN", None])
-
-    if requested_mode == "TRAIN":
-        mode = "TRAIN"
-        o_code, d_code = origin_rail, dest_rail
-        query = random.choice([
-            f"Show me trains from {origin_city} to {dest_city}.",
-            f"Any trains running between {origin_city} ({origin_rail}) and {dest_city} ({dest_rail})?",
-            f"Check train options leaving {origin_city} station for {dest_city}."
-        ])
-    elif requested_mode == "FLIGHT":
-        mode = "FLIGHT"
-        o_code, d_code = origin_air, dest_air
-        query = random.choice([
-            f"Show me flights from {origin_city} to {dest_city}?",
-            f"Search flights between {origin_city} and {dest_city}.",
-            f"Check flight options from {origin_city} to {dest_city}."
-        ])
-    else:
-        # General query: user doesn't specify mode upfront
-        mode = random.choice(["FLIGHT", "TRAIN"])
-        o_code = origin_rail if mode == "TRAIN" else origin_air
-        d_code = dest_rail if mode == "TRAIN" else dest_air
-        query = random.choice([
-            f"How can I travel from {origin_city} to {dest_city}?",
-            f"Check available routes from {origin_city} to {dest_city}.",
-            f"Find travel options between {origin_city} and {dest_city}."
-        ])
-
-    call_args = {"origin": o_code, "destination": d_code, "mode": mode}
-
-    # Generate synthetic attributes aligned with models.py & services.py
     sched_id = random.randint(101, 899)
     seats = random.randint(4, 52)
     departure_time = "2026-10-15 08:30:00"
     arrival_time = "2026-10-15 14:15:00"
 
-    if mode == "TRAIN":
-        identifier = f"{random.randint(12000, 22999)}"
-        travel_class = random.choice(["SL", "3A", "2A", "1A"])
-        base_fare = random.choice([650.0, 1150.0, 1750.0, 2450.0])
-    else:
-        carrier = random.choice(["6E", "AI", "UK", "QP"])
-        identifier = f"{carrier}-{random.randint(100, 999)}"
-        travel_class = random.choice(["Economy", "Premium Economy", "Business"])
-        base_fare = random.choice([3200.0, 4800.0, 6500.0, 9200.0])
+    carrier = random.choice(["6E", "AI", "UK", "QP"])
+    identifier = f"{carrier}-{random.randint(100, 999)}"
+    travel_class = random.choice(["Economy", "Premium Economy", "Business"])
+    base_fare = random.choice([3200.0, 4800.0, 6500.0, 9200.0])
 
-    # Exactly matches the return dict in services.py
     tool_response = [{
         "success":True,
         "id": sched_id,
@@ -204,9 +165,8 @@ def make_booking_sample():
     sched_id = random.randint(101, 899)
     available_seats = random.randint(0, 15)  # Intentionally allow low/zero seat scenarios
     requested_seats = random.randint(1, 5)
-    is_train = random.choice([True, False])
-    pnr = make_train_pnr() if is_train else make_flight_pnr()
-    mode = "TRAIN" if is_train else "FLIGHT"
+    pnr =  make_flight_pnr()
+    mode ="FLIGHT"
     query=random.choice([
             f"Book {requested_seats} tickets at schedule ID {sched_id} for {name}, age {age}.",
             f"Please confirm {requested_seats} tickets on schedule {sched_id} under {name}, age {age}.",
@@ -234,13 +194,9 @@ def make_booking_sample():
         )
 
     else:
-        if mode=="TRAIN":
-            travel_class = random.choice(["SL", "3A", "2A", "1A"])
-            fare = random.choice([650.0, 1150.0, 1750.0, 2450.0])
-
-        else:
-            travel_class= random.choice(["Economy","Premium Economy","Business"])
-            fare=random.choice([3200.0, 4800.0, 6500.0, 9200.0])
+    
+        travel_class= random.choice(["Economy","Premium Economy","Business"])
+        fare=random.choice([3200.0, 4800.0, 6500.0, 9200.0])
 
 
 
@@ -276,8 +232,7 @@ def make_booking_sample():
 
 def search_pnr_sample():
     is_found=random.random()>0.15
-    is_train=random.choice([True,False])
-    pnr=make_train_pnr() if is_train else make_flight_pnr()
+    pnr= make_flight_pnr()
 
     query=random.choice([
         f"Check status for PNR {pnr}.",
@@ -292,17 +247,13 @@ def search_pnr_sample():
         name=random.choice(PASSENGERS)
         age=random.randint(2,90)
         status = random.choice(["CONFIRMED", "CANCELLED"])
-        origin_city, origin_air, origin_rail = random.choice(STATIONS)
+        origin_city, origin_air= random.choice(STATIONS)
         dest_opt = [s for s in STATIONS if s[0] != origin_city]
-        dest_city, dest_air, dest_rail = random.choice(dest_opt)
+        dest_city, dest_air = random.choice(dest_opt)
 
-        if is_train:
-            identifier = f"{random.randint(12000, 22999)}"
-            route = f"{origin_rail} -> {dest_rail}"
-        else:
-            carrier = random.choice(["6E", "AI", "UK", "QP"])
-            identifier = f"{carrier}-{random.randint(100, 999)}"
-            route = f"{origin_air} -> {dest_air}"
+        carrier = random.choice(["6E", "AI", "UK", "QP"])
+        identifier = f"{carrier}-{random.randint(100, 999)}"
+        route = f"{origin_air} -> {dest_air}"
 
         departure = "2026-10-16 10:30"
         refund_amount = 0.0
@@ -352,8 +303,7 @@ def search_pnr_sample():
 def cancel_sample():
     is_found=random.random()>0.15
     status=random.choice(["CONFIRMED","CANCELLED"])
-    is_train=random.choice([False,True])
-    pnr=make_train_pnr() if is_train else make_flight_pnr()
+    pnr= make_flight_pnr()
     query = random.choice([
         f"Cancel my booking with PNR {pnr}.",
         f"Please cancel ticket {pnr}.",
