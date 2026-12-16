@@ -218,3 +218,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Keep downloaded OpenSky credentials out of Git.
+/credentials.json

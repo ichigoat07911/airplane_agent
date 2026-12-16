@@ -1,12 +1,15 @@
 from initsql import Session_local
 import os
-import uuid
+import logging  # Log failures without exposing database details to callers.
 from models import Schedule,Booking
 from datetime import timedelta
 import datetime
 from dotenv import load_dotenv
 import requests
 import random
+from inventory import insert_schedule
+from ids import make_pnr
+from timezoneind import now_ist,IST
 
 load_dotenv()
 
@@ -18,93 +21,87 @@ AIRLINE_NAMES = {
     "IX": "Air India Express",
     "QP": "Akasa Air",
     "SG": "SpiceJet",
-    "UK": "Vistara",
+    # Only active carriers are used for generated examples.
 }
+
+# Keep the direct service and tool limits in sync.
+MAX_SEATS = 9
+
+def parse_offer(item, origin, destination, now):
+    if not isinstance(item, dict):
+        return None
+    code, number = item["airline"], item["flight_number"]
+    if not code or not number:
+        return None
+    identifier = f"{code}-{number} ({AIRLINE_NAMES.get(code, code)})"
+    departure = datetime.datetime.fromisoformat(item["departure_at"])
+    if departure.tzinfo:
+        departure = departure.astimezone(IST).replace(tzinfo=None)
+    minutes = int(item.get("duration") or item.get("duration_to"))
+    price = float(item["price"])
+    if departure <= now or minutes <= 0 or not 0 < price <= 3.4e38 or len(identifier) > 50:
+        return None
+    return Schedule(
+        mode="FLIGHT", identifier=identifier, origin=origin, destination=destination,
+        departure_time=departure, arrival_time=departure + timedelta(minutes=minutes),
+        travel_class="ECONOMY", base_fare=price, available_seats=random.randint(15, 50),
+    )
+
 
 def search_routes(origin:str,destination:str):
     db=Session_local()
     try:
         origin_code=origin.strip().upper()
         dest_code=destination.strip().upper()
-        now=datetime.datetime.now()
+        now=now_ist()
         mode="FLIGHT"
         current_month = now.strftime("%Y-%m")
         next_month_date = (now.replace(day=1) + timedelta(days=32))
         next_month = next_month_date.strftime("%Y-%m")
         months_to_fetch = [current_month, next_month]
-        if (mode is None or mode.upper() == "FLIGHT") and TRAVELPAYOUTS_TOKEN:
-            for target_month in months_to_fetch:
-                url = "https://api.travelpayouts.com/aviasales/v3/prices_for_dates"
-                headers = {"x-access-token": TRAVELPAYOUTS_TOKEN}
-                params = {
-                    "origin": origin_code,
-                    "destination": dest_code,
-                    "departure_at": target_month,
-                    "currency": "INR",
-                    "sorting": "price",
-                    "limit": 5,
-                    "direct":"true"
-                }
-                res = requests.get(url, headers=headers, params=params, timeout=5)
-                data = res.json()
-                if data.get("success"):
-                    for item in data.get("data",[]):
-                        code = item.get("airline")
-                        flight_num = item.get("flight_number")
-                        raw_price = item.get("price")
-                        dep_str = item.get("departure_at")
-                        flight_minutes = item.get("duration") or item.get("duration_to")
-                        
 
+        if TRAVELPAYOUTS_TOKEN:
+            # Finish each month separately so a later timeout cannot undo earlier results.
+            for month in months_to_fetch:
+                try:
+                    response = requests.get(
+                        "https://api.travelpayouts.com/aviasales/v3/prices_for_dates",
+                        headers={"x-access-token": TRAVELPAYOUTS_TOKEN},
+                        params={"origin": origin_code, "destination": dest_code,
+                                "departure_at": month, "currency": "INR", "sorting": "price",
+                                "limit": 5, "direct": "true"},
+                        timeout=5,
+                    )
+                    response.raise_for_status()
+                    data = response.json()
+                except (requests.RequestException, ValueError):
+                    logging.warning("Flight lookup failed for %s", month)
+                    continue
 
-                        if not (code and flight_num and raw_price and dep_str and flight_minutes):
-                            continue
-                        dep_clean = dep_str.split("+")[0]
-                        dep_time = datetime.datetime.fromisoformat(dep_clean)
-
-                        if dep_time<now:
-                            continue
-                        arr_time = dep_time + timedelta(minutes=int(flight_minutes))
-                        name = AIRLINE_NAMES.get(code,code)
-                        ident = f"{code}-{flight_num} ({name})"
-                        price = float(raw_price)
-
-                        exists = db.query(Schedule).filter(
-                        Schedule.identifier == ident,
-                        Schedule.origin == origin_code,
-                        Schedule.destination == dest_code,
-                        Schedule.departure_time == dep_time
-                        ).first()
-
-                        if not exists:
-                            db.add(Schedule(
-                                mode="FLIGHT",
-                                identifier=ident,
-                                origin=origin_code,
-                                destination=dest_code,
-                                departure_time=dep_time,
-                                arrival_time=arr_time,          # Exact arrival time calculated from API duration
-                                travel_class="Economy",
-                                base_fare=price,
-                                available_seats=random.randint(15, 50)
-                            ))
-            db.commit()
+                if not isinstance(data, dict) or not data.get("success") or not isinstance(data.get("data"), list):
+                    continue
+                for item in data["data"]:
+                    # A malformed offer should only cost us that one flight.
+                    try:
+                        flight = parse_offer(item, origin_code, dest_code, now)
+                    except (ValueError, TypeError, OverflowError, KeyError):
+                        logging.warning("Skipping invalid flight offer for %s", month)
+                        continue
+                    if flight is not None:
+                        insert_schedule(db, flight)
+                db.commit()
 
         query=db.query(Schedule).filter(
-            Schedule.origin==origin.upper(),
-            Schedule.destination==destination.upper(),
-            Schedule.available_seats>0
+            Schedule.origin==origin_code,
+            Schedule.destination==dest_code,
+            Schedule.available_seats>0,
+            Schedule.departure_time>now
         )
         query=query.filter(
             Schedule.mode==mode.upper()
             )
-        results=query.all()
-        if not results:
-            return{
-                "success": False,
-                "status": "FAILED",
-                "message": f"route not found from {origin} to {destination} "
-            }
+        # Return up to 20 upcoming flights in departure order, or [] for no matches.
+        results=query.order_by(Schedule.departure_time, Schedule.id).limit(20).all()
         return [
             {
                "success":True,
@@ -119,27 +116,37 @@ def search_routes(origin:str,destination:str):
                "base_fare":s.base_fare,
                "available_seats":s.available_seats
 
-                
-            } 
-        for s in results]            
+
+            }
+        for s in results]
     finally:
         db.close()
 
 
 def book_tickets(schedule_id:int,passenger_name:str,passenger_age:int,seats_required :int=1):
+    # Direct callers bypass the tool schema, so validate before locking or spending seats.
+    passenger_name = passenger_name.strip() if isinstance(passenger_name, str) else ""
+    if not 2 <= len(passenger_name) <= 100:
+        return {"success": False, "status": "FAILED", "message": "Enter a passenger name of 2 to 100 characters."}
     db=Session_local()
     try:
-        schedule=db.query(Schedule).filter(Schedule.id==schedule_id).first()
+        schedule=db.query(Schedule).filter(Schedule.id==schedule_id).with_for_update().first()
         if not schedule:
             return {
             "success": False,
             "status": "FAILED",
             "message": f"Schedule id {schedule_id} not found"
             }
+        if schedule.departure_time <= now_ist():
+            return {"success": False, "status": "FAILED","message": "The flight has already departed"}
+        # Guard direct service calls too, before changing the seat count.
+        if not 1 <= seats_required <= MAX_SEATS:
+            return {"success":False,"status":"FAILED","message":f"Request between 1 and {MAX_SEATS} seats."}
         if schedule.available_seats-seats_required<0:
-            return {"success":False,"status":"FAILED","message":"no seats are available","available_seats":schedule.available_seats,"seats_required":seats_required}
+            # Some seats may still be available for a smaller group.
+            return {"success":False,"status":"FAILED","message":"Not enough seats available.","available_seats":schedule.available_seats,"seats_required":seats_required}
         schedule.available_seats-=seats_required
-        pnr=f"{uuid.uuid4().hex[:6].upper()}"
+        pnr=make_pnr()
         new_booking=Booking(
             pnr=pnr,
             mode=schedule.mode,
@@ -168,7 +175,9 @@ def book_tickets(schedule_id:int,passenger_name:str,passenger_age:int,seats_requ
         }
     except Exception as e:
         db.rollback()
-        return {"success": False, "message": f"Transaction failed: {str(e)}"}
+        # SQL exception text may include passenger details and query parameters.
+        logging.error("Booking failed (%s)", type(e).__name__)
+        return {"success": False, "message": "Booking failed. Please check your booking before retrying."}
     finally:
         db.close()
 
@@ -182,7 +191,7 @@ def pnr_status(pnr:str):
 
         return {
             "success":True,
-            "pnr":pnr,
+            "pnr":booking.pnr,
             "status":booking.status,
             "passenger": booking.passenger_name,
             "age": booking.passenger_age,
@@ -194,75 +203,20 @@ def pnr_status(pnr:str):
     finally:
         db.close()
 
-ICAO_PREFIX_MAP = {
-    "6E": "IGO",
-    "AI": "AIC",
-    "IX": "AXB",
-    "QP": "AKJ",
-    "SG": "SEJ",
-    "UK": "VTI",
-}
-
-def flight_to_callsign(flightnum:str):
-    flightnum=flightnum.strip().upper().replace("-","").replace(" ","")
-    first=flightnum[0:2]
-    last=flightnum[2:]
-    new=ICAO_PREFIX_MAP.get(first,first)
-    return f"{new}{last}"
-
-def live_radar(pnr:str):
-    db=Session_local()
-    try:
-        query=db.query(Booking).filter(Booking.pnr==pnr)
-        if query:
-            query=db.query(Schedule).filter(query.schedule_id==Schedule.id)
-        else:
-            return {
-                "success":False,
-                "status":"FAILED",
-                "message":"no booking of pnr no. :{pnr} has been found"}
-        if query:
-            flightidentifier=query.identifier.split()[0]
-            url = "https://opensky-network.org/api/states/all"
-            params = {
-                "lamin": 8.0,
-                "lomin": 68.0,
-                "lamax": 35.0,
-                "lomax": 97.0
-            }
-            try:
-                req=requests.get(url,params=params,timeout=6)
-                if req.status_code==200:
-                    states=req.json().get("states",[])
-                    for plane in states:
-                        callsign=(plane[1] or "").strip()
-                        if callsign_check():
-                                return 
-                                country = plane[2] or "Unknown"
-                                lon = round(plane[5], 4) if plane[5] is not None else "N/A"
-                                lat = round(plane[6], 4) if plane[6] is not None else "N/A"
-
-
-
-
-
-
-def callsign_check():
-    pass
-def location():
-    pass
-
 def cancel_tickets(pnr:str):
     db=Session_local()
     try:
-        booking=db.query(Booking).filter(Booking.pnr==pnr.upper()).first()
+        booking=db.query(Booking).filter(Booking.pnr==pnr.upper()).with_for_update().first()
         if not booking:
             return {"success":False,"message":f"there is no booking of this {pnr} found"}
-        if booking.status=="CANCELLED":
-            return {"success":False,"message":f"the booking has already been cancelled"}
-        booking.status="CANCELLED"
-        now=datetime.datetime.now()
-        departure_time=booking.schedule.departure_time
+        if booking.status!="CONFIRMED":
+            return {"success":False,"message":f"the booking has already been cancelled or it has failed"}
+        now=now_ist()
+        # Lock the schedule before reading it so concurrent cancellations don't lose seats.
+        schedule=db.query(Schedule).filter(Schedule.id==booking.schedule_id).with_for_update().first()
+        if not schedule:
+            return {"success": False, "status": "FAILED", "message": "Associated schedule not found"}
+        departure_time=schedule.departure_time
         time_diff=departure_time-now
         hours_to_departure=time_diff.total_seconds()/3600.0
         if hours_to_departure >= 24:
@@ -274,16 +228,18 @@ def cancel_tickets(pnr:str):
         elif hours_to_departure >= 4:
             refund_rate = 0.25
             policy_note = "Cancelled between 4h-12h prior: 25% refund."
-        else:
+        elif hours_to_departure>0:
             refund_rate = 0.00
-            policy_note = "Cancelled < 4h prior or after departure: Non-refundable."
+            policy_note = "Cancelled < 4h: 0% refund."
+        else:
+            return {"success":False , "message":"The flight has already left you cannot cancel. "}
         refund_ammount=round(booking.total_fare*refund_rate,2)
+        booking.status="CANCELLED"
         booking.refund_amount=refund_ammount
-        schedule=db.query(Schedule).filter(Schedule.id==booking.schedule_id).first()
-        if schedule:
-            schedule.available_seats+=booking.seats_required
-            db.commit()
-            return {
+        # Restore seats on the same locked row.
+        schedule.available_seats+=booking.seats_required
+        db.commit()
+        return {
             "success": True,
             "pnr": booking.pnr,
             "status": booking.status,
@@ -293,13 +249,10 @@ def cancel_tickets(pnr:str):
             "policy": policy_note,
             "message": "Booking cancelled successfully. Seat returned to inventory."
         }
-        else:
-            return {"success": False, "status": "FAILED", "message": "Associated schedule not found"}
     except Exception as e:
         db.rollback()
-        return {"success":False,"message":f"Cancellation failed {str(e)}"}
+        # Keep database details out of the tool reply and logs.
+        logging.error("Cancellation failed (%s)", type(e).__name__)
+        return {"success":False,"message":"Cancellation failed. Please check your booking status."}
     finally:
         db.close()
-
-
-        

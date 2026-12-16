@@ -1,0 +1,14 @@
+{"query": "Find me a flight from Delhi to Hyderabad.", "expected_tool": "search_route", "expected_arguments": {"origin": "DEL", "destination": "HYD"}, "expected_reply": null}
+{"query": "Cancel my booking with PNR ABC123.", "expected_tool": "canceltickets", "expected_arguments": {"pnr": "ABC123"}, "expected_reply": null}
+{"query": "Is my ticket XYZ789 confirmed?", "expected_tool": "getpnr_status", "expected_arguments": {"pnr": "XYZ789"}, "expected_reply": null}
+{"query": "Book 2 seats on schedule 456 for Rahul Sharma aged 25.", "expected_tool": "book_ticket", "expected_arguments": {"schedule_id": 456, "passenger_name": "Rahul Sharma", "passenger_age": 25, "seats_required": 2}, "expected_reply": null}
+{"query": "I need to travel from Mumbai to Chennai.", "expected_tool": "search_route", "expected_arguments": {"origin": "BOM", "destination": "MAA"}, "expected_reply": null}
+{"query": "Cancel my ticket.", "expected_tool": null, "expected_arguments": {}, "expected_reply": "Ask for the PNR"}
+{"query": "Book 3 tickets for me from Delhi.", "expected_tool": null, "expected_arguments": {}, "expected_reply": "Ask for the destination"}
+{"query": "What is my booking status?", "expected_tool": null, "expected_arguments": {}, "expected_reply": "Ask for the PNR"}
+{"query": "Please cancel PNR A2.", "expected_tool": null, "expected_arguments": {}, "expected_reply": "Ask for a valid six-character PNR"}
+{"query": "Can you move my flight to next Friday?", "expected_tool": null, "expected_arguments": {}, "expected_reply": "Explain that rescheduling is unsupported"}
+{"query": "My tickets are A2BC45 and Q9C81A. Cancel one.", "expected_tool": null, "expected_arguments": {}, "expected_reply": "Ask which PNR to cancel"}
+{"query": "Good morning!", "expected_tool": null, "expected_arguments": {}, "expected_reply": "Greet the user"}
+{"query": "Is PNR X2P4RR cancelled?", "expected_tool": "getpnr_status", "expected_arguments": {"pnr": "X2P4RR"}, "expected_reply": null}
+{"query": "Book 12 seats on schedule 99 for Asha Rao, age 27.", "expected_tool": null, "expected_arguments": {}, "expected_reply": "Explain the nine-seat limit"}

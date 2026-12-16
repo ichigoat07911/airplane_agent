@@ -1,75 +1,16 @@
 import json
 import random
-
-tools_schema=[
-    {
-        "type":"function",
-        "function":{
-           "name":"search_route",
-            "description":"Search available flights between origin and destination codes. Returns schedule IDs, times, fares, and available seats.",
-            "parameters":{
-                "type":"object",
-                "properties":{
-                    "origin":{"type":"string" , "description":"3-letter uppercase airport code (e.g., 'DEL', 'BLR', 'BOM')."},
-                    "destination":{"type":"string","description":"3-letter uppercase airport code (e.g., 'DEL', 'HYD', 'BOM')."}
-                },
-                "required":["origin","destination"]
-            }
-        }
-    }
-    ,
-    {
-        "type":"function",
-        "function":{
-            "name":"book_ticket",
-            "description":"Book a confirmed seat on a schedule ID for a named passenger. Decrements inventory and outputs a confirmed PNR.",
-            "parameters":{
-                "type":"object",
-                "properties":{
-                "schedule_id":{"type":"integer","description":"the integer database id of the selected schedule."},
-                "passenger_name":{"type":"string","description":"Full name of the passenger."},
-                "passenger_age":{"type":"integer","description":"age of the passenger in years (2 to 90)."},
-                "seats_required":{"type":"integer","description":"number of seats must be greater than or equal to one"}
-
-            },
-            "required":["schedule_id","passenger_name","passenger_age"]
-        }
-
-        }
-    },
-    {
-        "type":"function",
-        "function":{
-            "name":"getpnr_status",
-            "description":"Retrieve journey timings, passenger details, route, and current status for an existing PNR.",
-            "parameters":{
-                "type":"object",
-                "properties":{
-                    "pnr":{"type":"string","description":"The unique booking reference string (e.g., 'T4F8A1')."}
-                },
-                "required":["pnr"]
-            }
-        }
-    },
-    {
-        "type":"function",
-        "function":{
-            "name":"canceltickets",
-            "description":"Cancel an active booking using its PNR, restore seat inventory, and calculate tiered refund.",
-            "parameters":{
-                "type":"object",
-                "properties":{
-                    "pnr":{"type":"string","description":"The unique booking reference string to cancel (e.g., 'T4F8A1')."}
-                },
-                "required":["pnr"]
-
-            }
-        }
-    }
-]
+# Keep sample dates in the future and use the same carriers as the service.
+from datetime import timedelta
+from timezoneind import now_ist
+from services import AIRLINE_NAMES
+from langchain_core.utils.function_calling import convert_to_openai_tool
+from tools import ALL_TOOLS
+random.seed(42)
+tools_schema = [convert_to_openai_tool(t) for t in ALL_TOOLS]
 
 system_prompt=(
-    "You are a helpful flight reservation assistant. You help users search domestic flights, book flight tickets, inspect PNR statuses, and cancel existing bookings."
+    "You are a helpful flight reservation assistant. You help users search domestic flights, book flight tickets, inspect PNR statuses, and cancel existing bookings.\n\n"
     "# Tools\n"
     "You have access to the following tools:\n"
     f"{json.dumps(tools_schema, indent=2)}\n\n"
@@ -80,7 +21,9 @@ system_prompt=(
 
 )
 
-
+def sample_date():
+    # Choose a future IST date each time the generator runs.
+    return (now_ist() + timedelta(days=14)).date()
 
 STATIONS = [
     ("Delhi", "DEL"),
@@ -100,7 +43,7 @@ PASSENGERS = [
 ]
 
 def make_flight_pnr():
-    suffix = "".join(random.choices("ABCDEFGHJKLMNPQRSTUVWXYZ23456789", k=6))
+    suffix = "".join(random.choices("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", k=6))
     return suffix
 
 #creating a booking sample
@@ -119,12 +62,16 @@ def make_search_sample():
 
     sched_id = random.randint(101, 899)
     seats = random.randint(4, 52)
-    departure_time = "2026-10-15 08:30:00"
-    arrival_time = "2026-10-15 14:15:00"
+    # Use one travel date and quotes compatible with Python 3.11.
+    travel_date = sample_date()
+    departure_time = f"{travel_date} {random.choice(['08:30:00','12:30:00'])}"
+    arrival_time = f"{travel_date} {random.choice(['14:15:00','16:35:00'])}"
 
-    carrier = random.choice(["6E", "AI", "UK", "QP"])
-    identifier = f"{carrier}-{random.randint(100, 999)}"
-    travel_class = random.choice(["Economy", "Premium Economy", "Business"])
+    carrier = random.choice(list(AIRLINE_NAMES))  # Same list as PNR examples.
+
+
+    identifier = f"{carrier}-{random.randint(100, 9999)} ({(AIRLINE_NAMES.get(carrier,carrier))})"
+    travel_class = random.choice(["ECONOMY","BUSINESS"])
     base_fare = random.choice([3200.0, 4800.0, 6500.0, 9200.0])
 
     tool_response = [{
@@ -161,7 +108,7 @@ def make_search_sample():
 
 def make_booking_sample():
     name = random.choice(PASSENGERS)
-    age = random.randint(18, 70)
+    age = random.randint(2, 90)  # Match PNR samples and tool validation.
     sched_id = random.randint(101, 899)
     available_seats = random.randint(0, 15)  # Intentionally allow low/zero seat scenarios
     requested_seats = random.randint(1, 5)
@@ -182,20 +129,21 @@ def make_booking_sample():
         tool_response={
             "success":False,
             "status":"FAILED",
-            "message":"no seats are available",
+            # Match the service even when only part of the group would fit.
+            "message":"Not enough seats available.",
             "available_seats":available_seats,
             "seats_required":requested_seats
         }
 
         assistant_reply=(
-            f"ticket could not be booked because there are not enough tickets available."
-            f"requested tickets-{requested_seats}"
-            f"available tickets-{available_seats}"
+            f"ticket could not be booked because there are not enough tickets available. "
+            f"requested tickets- {requested_seats} "
+            f"available tickets- {available_seats} "
         )
 
     else:
     
-        travel_class= random.choice(["Economy","Premium Economy","Business"])
+        travel_class= random.choice(["ECONOMY","BUSINESS"])
         fare=random.choice([3200.0, 4800.0, 6500.0, 9200.0])
 
 
@@ -214,10 +162,11 @@ def make_booking_sample():
         }
 
         assistant_reply=(
-            f"you have successfully booked a ticket with pnr- {pnr} travelling by {mode}."
-            f"Passenger name- {name} and passenger age- {age}."
-            f"total fare- {fare*requested_seats}."
-            f"travel_class- {travel_class}."
+            # Report the actual seat count for group bookings.
+            f"Booking confirmed for {requested_seats} seat{'s' if requested_seats != 1 else ''} with PNR {pnr} travelling by {mode}. "
+            f"Passenger name- {name} and passenger age- {age}. "
+            f"total fare- {fare*requested_seats}. "
+            f"travel_class- {travel_class}. "
     )
     return [
             {"role": "system", "content": system_prompt},
@@ -251,12 +200,16 @@ def search_pnr_sample():
         dest_opt = [s for s in STATIONS if s[0] != origin_city]
         dest_city, dest_air = random.choice(dest_opt)
 
-        carrier = random.choice(["6E", "AI", "UK", "QP"])
-        identifier = f"{carrier}-{random.randint(100, 999)}"
+        carrier = random.choice(list(AIRLINE_NAMES))  # Same list as search.
+        identifier = f"{carrier}-{random.randint(100, 999)} ({(AIRLINE_NAMES.get(carrier,carrier))})"
         route = f"{origin_air} -> {dest_air}"
 
-        departure = "2026-10-16 10:30"
+        departure = f"{sample_date()} 10:30"  # Keep the journey date current.
         refund_amount = 0.0
+        # Simulate the refund stored at cancellation, including the zero-refund tier.
+        if status == "CANCELLED":
+            fare = random.choice([3200.0, 4800.0, 6500.0, 9200.0])
+            refund_amount = round(fare * random.choice([0.90, 0.50, 0.25, 0.0]), 2)
 
         tool_response = {
             "success": True,
@@ -278,7 +231,7 @@ def search_pnr_sample():
         elif status == "CANCELLED":
             assistant_reply = (
                 f"Booking {pnr} is CANCELLED for {name}. "
-                f"Route: {route} on {identifier}."
+                f"Route: {route} on {identifier}. Refund: ₹{refund_amount:,.2f}."  # Use the recorded amount.
             )
     else:
         tool_response = {
@@ -315,40 +268,42 @@ def cancel_sample():
         if status=="CANCELLED":
             tool_response={
                 "success":False,
-                "message":f"the booking has already been cancelled"
+                # Match the service response for a repeat cancellation.
+                "message":"the booking has already been cancelled or it has failed"
             }
             assistant_reply=(
-                f"your ticket with pnr-{pnr} has already been cancelled"
+                f"your ticket with pnr-{pnr} has already been cancelled "
             )
         else:
             total_fare=random.choice([1500.0,2234.0,830.0,6000.1])
             hours_to_departure=random.choice([24,12,4,1])
             if hours_to_departure==24:
                 refund_rate = 0.90
-                policy_note = "Cancelled >= 24hours prior: 90% refund."
+                policy_note = "Cancelled >= 24h prior: 90% refund."
             elif hours_to_departure==12:
                 refund_rate = 0.50
-                policy_note = "Cancelled between 12hours-24hours prior: 50% refund."
+                policy_note = "Cancelled between 12h-24h prior: 50% refund."
             elif hours_to_departure==4:
                 refund_rate = 0.25
-                policy_note ="Cancelled between 4hours-12hours prior: 25% refund."
-            else:
+                policy_note ="Cancelled between 4h-12h prior: 25% refund."
+            elif hours_to_departure==1:
                 refund_rate=0
-                policy_note="Cancelled < 4hours: 0% refund."
+                policy_note="Cancelled < 4h: 0% refund."
             tool_response={
                 "success": True,
                 "pnr": pnr,
                 "status": "CANCELLED",
                 "hours_before_departure": round(hours_to_departure, 1),
                 "refund_rate": f"{int(refund_rate * 100)}%",
-                "refund_amount": refund_rate*total_fare,
+                "refund_amount": round(refund_rate*total_fare,2),
                 "policy": policy_note,
+                # Successful cancellations must agree with the service and assistant reply.
                 "message": "Booking cancelled successfully. Seat returned to inventory."
             }
             assistant_reply=(
-                f"you ticket with pnr {pnr} has been successfully been cancelled"
-                f"acording to the policy note ({policy_note} your refund rate is {refund_rate})"
-                f"the amount you will recieve is {tool_response["refund_amount"]}"
+                # The policy already contains the percentage. Format the amount as currency.
+                f"Your ticket with PNR {pnr} has been cancelled. "
+                f"{policy_note} Your refund is ₹{tool_response['refund_amount']:,.2f}."
                 
             )
     else:
@@ -357,7 +312,7 @@ def cancel_sample():
             "message": f"there is no booking of this {pnr} found"
         }
         assistant_reply = (
-            f"No booking found for PNR {pnr}. Please check the reference number and try again."
+            f"No booking found for PNR- {pnr}. Please check the reference number and try again."
         )
 
     return [
