@@ -221,3 +221,8 @@ __marimo__/
 
 # Keep downloaded OpenSky credentials out of Git.
 /credentials.json
+
+
+# Local model weights
+local_models/
+*.gguf
