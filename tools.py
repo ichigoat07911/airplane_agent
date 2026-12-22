@@ -42,22 +42,12 @@ class BookticketsInput(BaseModel):
         description=f"Number of seats to reserve (1 to {MAX_SEATS})."
     )
 
-class getpnrInput(BaseModel):
-    pnr:str=Field(
+class PNRInput(BaseModel):
+    pnr: str = Field(
         ...,
-        min_length=6,
-        max_length=6,
-        description="The unique 6 character booking reference string (e.g., 'T4F8A1')."
-
-        )
-
-class cancelticketInput(BaseModel):
-    pnr:str=Field(
-        ...,
-        min_length=6,
-        max_length=6,
-        description="The unique 6 character booking reference string (e.g., 'T4F8A1')."
-        )
+        pattern=r"^[A-Za-z0-9]{6}$",
+        description="Six-character alphanumeric booking reference."
+    )
 
 @tool(args_schema=Searchroutesinput)
 def search_route(origin:str,destination:str):
@@ -72,13 +62,13 @@ def book_ticket(schedule_id:int,passenger_name:str,passenger_age:int,seats_requi
     return json.dumps(result,default=str)
 
     
-@tool(args_schema=getpnrInput)
+@tool(args_schema=PNRInput)
 def getpnr_status(pnr:str):
     """Retrieve journey timings, passenger details, route, and current status for an existing PNR."""
     result=pnr_status(pnr=pnr.strip().upper())
     return json.dumps(result,default=str)
 
-@tool(args_schema=cancelticketInput)
+@tool(args_schema=PNRInput)
 def canceltickets(pnr:str):
     """Cancel an active booking using its PNR, restore seat inventory, and calculate tiered refund."""
     result = cancel_tickets(pnr=pnr.strip().upper())

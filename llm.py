@@ -1,48 +1,10 @@
 import requests
 import json
 
-URL="http://localhost:11434/api/chat"
 
-MODEL_NAME="transport_v2"
+class LLMError(Exception):
+    """Ollama could not provide a usable assistant reply."""
 
-with open ("train_v2.jsonl","r",encoding="utf-8") as f:
-    sample=json.loads(f.readline())
-system_prompt=sample["messages"][0]["content"]
-
-def inference(query):
-    messages=[{
-        "role":"system",
-        "content":system_prompt
-    },
-    {
-        "role":"user",
-        "content":query
-    }
-    ]
-
-    payload={
-        "model":"transport_v2",
-        "messages":messages,
-        "stream":False,
-        "options":{
-            "temperature":0
-        }
-    }
-
-    response=requests.post(
-        URL,
-        json=payload,
-        timeout=120
-    )
-
-    response.raise_for_status()
-    return response.json()["message"]["content"]
-
-
-import requests
-import json
-
-# Local Ollama API endpoint
 URL = "http://localhost:11434/api/chat"
 
 # Load the original V2 system prompt
@@ -52,19 +14,7 @@ with open("train_v2.jsonl", "r", encoding="utf-8") as f:
 system_prompt = sample["messages"][0]["content"]
 
 
-def inference(query):
-
-    messages = [
-        {
-            "role": "system",
-            "content": system_prompt
-        },
-        {
-            "role": "user",
-            "content": query
-        }
-    ]
-
+def inference(messages):
     payload = {
         "model": "transport_v2",
         "messages": messages,
@@ -73,22 +23,46 @@ def inference(query):
             "temperature": 0
         }
     }
+    try:
+        response = requests.post(
+            URL,
+            json=payload,
+            timeout=120
+        )
 
-    response = requests.post(
-        URL,
-        json=payload,
-        timeout=120
-    )
+        response.raise_for_status()
+        body = response.json()
+    # Keep the original cause for debugging while giving callers one error type.
+    except requests.Timeout as e:
+        raise LLMError("The request to Ollama timed out. Please try again.") from e
+    except requests.ConnectionError as e:
+        raise LLMError("Could not connect to Ollama. Check that Ollama is running and try again.") from e
+    except requests.HTTPError as e:
+        raise LLMError(f"Ollama returned HTTP {response.status_code}. Check the Ollama logs for details.") from e
+    except requests.exceptions.JSONDecodeError as e:
+        raise LLMError("Ollama returned invalid JSON. Please try again.") from e
+    except requests.RequestException as e:
+        raise LLMError("The request to Ollama failed. Please try again.") from e
 
-    response.raise_for_status()
-
-    return response.json()["message"]["content"]
+    # Valid JSON can still have missing fields or the wrong data types.
+    try:
+        content = body["message"]["content"]
+    except (KeyError, TypeError) as e:
+        raise LLMError("Ollama returned an unexpected message format.") from e
+    if not isinstance(content, str) or not content.strip():
+        raise LLMError("Ollama returned no usable text. Please try again.")
+    return content
 
 
 if __name__ == "__main__":
-
     query = input("You: ")
 
-    result = inference(query)
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": query}
+    ]
 
-    print("Assistant:", result)
+    try:
+        print("Assistant:", inference(messages))
+    except LLMError as e:
+        print("Error:", e)
