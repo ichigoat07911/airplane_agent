@@ -1,5 +1,13 @@
 import requests
 import json
+import math
+
+
+MAX_CONTEXT=2048
+MAX_OUTPUT=256
+SAFETY_MARGIN=64
+
+INPUT_BUDGET=MAX_CONTEXT-(MAX_OUTPUT+SAFETY_MARGIN)
 
 
 class LLMError(Exception):
@@ -13,17 +21,39 @@ with open("train_v2.jsonl", "r", encoding="utf-8") as f:
 
 system_prompt = sample["messages"][0]["content"]
 
+def estimate_tokens(messages):
+    c=0
+    for i in messages:
+        c+=math.ceil(len(i["content"])/4)
+        c+=5
+    return c
+
+def trim_messages(messages):
+    messages=messages.copy()
+    while estimate_tokens(messages)>INPUT_BUDGET:
+        i=2
+        while i < len(messages) and messages[i]["role"]!="user":
+            i+=1
+        if i >=len(messages):
+            break
+        del messages[1:i]
+    return messages
+
 
 def inference(messages):
-    payload = {
-        "model": "transport_v2",
-        "messages": messages,
-        "stream": False,
-        "options": {
-            "temperature": 0
-        }
-    }
     try:
+        messages=trim_messages(messages)
+        if estimate_tokens(messages)>INPUT_BUDGET:
+            raise LLMError("Please shorten your request or narrow your search.")
+        payload = {
+            "model": "transport_v2",
+            "messages": messages,
+            "stream": False,
+            "options": {
+                "temperature": 0
+            }
+        }
+
         response = requests.post(
             URL,
             json=payload,

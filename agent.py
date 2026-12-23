@@ -2,7 +2,7 @@ import json
 import re
 from pydantic import ValidationError
 from tools import search_route, book_ticket, canceltickets, getpnr_status
-from llm import LLMError, inference, system_prompt
+from llm import INPUT_BUDGET, LLMError, estimate_tokens, inference, system_prompt, trim_messages
 def parse_tool_call(response):
     match=re.search(
         r"<tool_call>(.*?)</tool_call>",
@@ -41,6 +41,35 @@ def read_function(data):
     result = tool.invoke(arg)
     return result
 
+def limit_search_results(tool_result, messages,offset=0):
+    try:
+        flights = json.loads(tool_result)
+    except json.JSONDecodeError as exc:
+        raise LLMError("The flight search returned invalid JSON.") from exc
+    if not isinstance(flights, list):
+        return tool_result
+
+    total = len(flights)
+    remaining=total-offset
+    best_page = None
+    for count in range(1 if remaining else 0, remaining + 1):
+        page = json.dumps({
+            "total_results": total,
+            "showing": count,
+            "has_more": count < remaining,
+            "flights": flights[offset:offset+count],
+        }, separators=(",", ":"))
+        tool_message = {"role": "tool", "name": "search_route", "content": page}
+
+        prompt = trim_messages(messages + [tool_message])
+        if estimate_tokens(prompt) > INPUT_BUDGET:
+            break
+        best_page = page
+
+    if best_page is None:
+        raise LLMError("The search results exceed the context window. Please shorten your request.")
+    return best_page
+
 
 def run_agent(query, state):
     """Keep the conversation consistent if either inference call fails."""
@@ -59,7 +88,10 @@ def _run_turn(query, state):
     state["messages"].append({"role": "user", "content": query})
     # Resolve the user's decision before asking the model for another action.
     if state.get("pending_action") is not None:
-        return handle_confirmation(query, state)
+            return handle_confirmation(query, state)
+
+    if query.strip().lower() in ("show more", "show me more", "next"):
+        return show_more(state)
     
     
 
@@ -88,15 +120,55 @@ def _run_turn(query, state):
                        f"(age {args['passenger_age']})?")
         state["pending_action"] = {"name": name, "arguments": args}
         return f"{summary} Reply yes or no."
+
     
     state["messages"].append({"role": "assistant", "content": result1})
+    if parsedresult.get("name")=="search_route":
+        state["search_results"]=json.loads(tool_result)
+        state["offset"] = 0
+        state["search_tool_call"]=result1
+        tool_result=limit_search_results(tool_result,state["messages"],state["offset"])
+
+
+
     state["messages"].append({
         "role": "tool",
         "name": parsedresult.get("name"),
         "content": tool_result
     })
     final_response = inference(state["messages"])
+    if parsedresult.get("name")=="search_route":
+        page = json.loads(tool_result)
+        state["offset"] += page["showing"]
     return final_response
+
+def show_more(state):
+    flights=state.get("search_results")
+    offset=state.get("offset",0)
+    if flights is None:
+        return "Please search for flights first."
+
+    if offset >= len(flights):
+        return "There are no more flights to display."
+    state["messages"].append({
+    "role": "assistant",
+    "content": state["search_tool_call"]
+})
+    page = limit_search_results(
+    json.dumps(flights),
+    state["messages"],
+    offset
+)
+    state["messages"].append({"role": "tool", "name": "search_route", "content": page})
+    result=inference(state["messages"])
+    page = json.loads(page)
+    state["offset"]=offset + page["showing"]
+    return result
+
+
+
+
+
 
 def handle_confirmation(query, state):
     """Resolve one pending booking or cancellation without another model call."""
@@ -137,7 +209,10 @@ if __name__ == "__main__":
     state={
     "messages":[
         {"role": "system", "content": system_prompt}],
-        "pending_action":None
+        "pending_action":None,
+        "offset":0,
+        "search_results": None,
+        "search_tool_call": None
         }
     l1=[]
     while True:

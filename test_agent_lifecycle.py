@@ -59,7 +59,8 @@ class AgentLifecycleTests(unittest.TestCase):
 
     def test_search_book_status_and_cancel(self):
         self.request("Chennai to Hyderabad", "search_route", origin="MAA", destination="HYD")
-        flights = json.loads(self.state["messages"][-2]["content"])
+        result = json.loads(self.state["messages"][-2]["content"])
+        flights=result["flights"]
         self.assertEqual([flight["id"] for flight in flights], [8])
 
         self.assertIn("schedule 8", self.propose_booking())
